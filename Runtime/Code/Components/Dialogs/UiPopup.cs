@@ -86,6 +86,12 @@ namespace GuiToolkit
 			/// Values ≤ 0 fall back to the inspector default.
 			/// </summary>
 			public float MaxHeight = 0f;
+
+			/// <summary>
+			/// Overrides the popup's width from the prefab for this call (canvas pixels).
+			/// Values ≤ 0 keep the prefab's width.
+			/// </summary>
+			public float Width = 0f;
 		}
 
 		[Tooltip("The panel that is repositioned near the anchor element.")]
@@ -108,6 +114,7 @@ namespace GuiToolkit
 
 		private readonly List<GameObject> m_spawnedItems = new();
 		private Options m_options;
+		private float m_prefabWidth = -1f;
 
 		public override bool AutoDestroyOnHide => true;
 		public override bool Poolable => true;
@@ -352,6 +359,12 @@ namespace GuiToolkit
 
 			m_popupContainer.gameObject.SetActive(true);
 
+			// The prefab's width, or this call's (Options.Width). Remembered once: the popup is pooled.
+			if (m_prefabWidth < 0f)
+				m_prefabWidth = m_popupContainer.rect.width;
+			float width = (m_options?.Width > 0f) ? m_options.Width : m_prefabWidth;
+			m_popupContainer.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
+
 			if (m_scrollRect != null)
 				UpdateScrollViewHeight();
 
@@ -445,7 +458,20 @@ namespace GuiToolkit
 			if (pos.x < canvasBounds.xMin)
 				pos.x = canvasBounds.xMin;
 
-			m_popupContainer.anchoredPosition = pos;
+			// Grow out of the anchor: the pivot (and with it a scaling show animation's origin) sits at the anchor's
+			// centre, clamped into the popup; the popup itself stays where it was placed above.
+			RectTransformUtility.ScreenPointToLocalPointInRectangle(
+				canvasRect,
+				RectTransformUtility.WorldToScreenPoint(cam, (corners[0] + corners[2]) * 0.5f),
+				cam,
+				out Vector2 anchorCentre);
+			Vector2 pivot = new Vector2(
+				popupSize.x > 0f ? Mathf.Clamp01((anchorCentre.x - pos.x) / popupSize.x) : 0f,
+				popupSize.y > 0f ? Mathf.Clamp01((anchorCentre.y - (pos.y - popupSize.y)) / popupSize.y) : 1f);
+			m_popupContainer.pivot = pivot;
+
+			// anchoredPosition is the pivot's position: from the top-left corner by the pivot's share of the size.
+			m_popupContainer.anchoredPosition = pos + new Vector2(pivot.x * popupSize.x, (pivot.y - 1f) * popupSize.y);
 		}
 	}
 }
