@@ -17,7 +17,8 @@ namespace GuiToolkit.Editor
 	/// <list type="bullet">
 	///   <item><see cref="SyncColumnsFromPo"/> — derives column configuration from PO files on disk.</item>
 	///   <item><see cref="PullFromSheets"/> — downloads translations from the sheet and merges them into PO files.</item>
-	///   <item><see cref="PushNewKeysToSheets"/> — appends keys that exist in PO files but are missing from the sheet.</item>
+	///   <item><see cref="PushNewKeysToSheets"/> — appends keys that exist in PO files but are missing from the sheet,
+	///   and fills the empty translation cells of existing rows from the PO files.</item>
 	/// </list>
 	/// </summary>
 	[EditorAware]
@@ -490,9 +491,12 @@ namespace GuiToolkit.Editor
 		}
 
 		/// <summary>
-		/// Appends keys from local PO files that are not yet present in the Google Sheet.
-		/// Translation cells for new rows are left empty so translators can fill them in.
-		/// Never modifies existing sheet cells.
+		/// Appends keys from local PO files that are not yet present in the Google Sheet, with the
+		/// translations the PO files have (cells without one stay empty for the translators).
+		/// Also fills the translation cells of rows already in the sheet that are empty there but have a
+		/// translation in the PO files: a row pushed while its key had no translations yet would otherwise
+		/// stay empty for good, since a later push skips existing keys.
+		/// Never overwrites a cell that holds a value.
 		/// Only runs when <see cref="LocaExcelBridge.CanPush"/> is <c>true</c> and the source type is GoogleDocs.
 		/// </summary>
 		/// <param name="_bridge">The bridge asset to push new keys to.</param>
@@ -647,109 +651,266 @@ namespace GuiToolkit.Editor
 
 			var newKeys = FindNewKeys(existingKeys, msgIdOrder);
 
-			UiLog.Log($"[PushNewKeys] hasPot={hasPot} allMsgIds={allMsgIds.Count} newKeys={newKeys.Count}");
+			// The translation cell value for a msgid in a column, from the PO files; null when the column is
+			// no translation column or the PO files have nothing for it.
+			int numCols = _bridge.NumColumns;
+			string PoValue(string _msgId, int _col)
+			{
+				if (_col == keyColIdx)
+					return null;
 
-			if (newKeys.Count == 0)
+				var d = _bridge.GetColumnDescription(_col);
+				if (d?.ColumnType != LocaExcelBridge.EInColumnType.LanguageTranslation) return null;
+				if (string.IsNullOrWhiteSpace(d.LanguageId)) return null;
+
+				string lang = d.LanguageId.Trim().ToLowerInvariant();
+				if (!langLookups.TryGetValue(lang, out var lookup)) return null;
+				if (!lookup.TryGetValue(_msgId, out var entry)) return null;
+
+				if (!entry.IsPlural)
+					return entry.MsgStr;
+				if (d.PluralForm >= 0 && entry.MsgStrForms != null && d.PluralForm < entry.MsgStrForms.Length)
+					return entry.MsgStrForms[d.PluralForm];
+
+				return null;
+			}
+
+			// Rows already in the sheet: their empty translation cells that the PO files can fill.
+			var cellFills = FindEmptyCellFills(sheetValues, startRow, keyColIdx, numCols,
+				_key => allMsgIds.Contains(_key), PoValue);
+
+			UiLog.Log($"[PushNewKeys] hasPot={hasPot} allMsgIds={allMsgIds.Count} newKeys={newKeys.Count} cellFills={cellFills.Count}");
+
+			if (newKeys.Count == 0 && cellFills.Count == 0)
 			{
 				EditorUtility.DisplayDialog("Push new keys",
-					"All keys from PO files are already present in the sheet. Nothing to push.", "OK");
+					"All keys from PO files are already present in the sheet, and no empty cell can be filled from them. Nothing to push.", "OK");
 				return;
 			}
 
 			// Build rows: key cell = msgid, translation cells populated from PO where available.
-			int numCols = _bridge.NumColumns;
 			var newRows = new List<List<string>>(newKeys.Count);
 
 			foreach (string msgId in newKeys)
 			{
 				var row = new List<string>(numCols);
 				for (int c = 0; c < numCols; c++)
-					row.Add(string.Empty);
+					row.Add(PoValue(msgId, c) ?? string.Empty);
 
 				row[keyColIdx] = msgId;
-
-				for (int c = 0; c < numCols; c++)
-				{
-					if (c == keyColIdx) continue;
-					var d = _bridge.GetColumnDescription(c);
-					if (d?.ColumnType != LocaExcelBridge.EInColumnType.LanguageTranslation) continue;
-					if (string.IsNullOrWhiteSpace(d.LanguageId)) continue;
-
-					string lang = d.LanguageId.Trim().ToLowerInvariant();
-					if (!langLookups.TryGetValue(lang, out var lookup)) continue;
-					if (!lookup.TryGetValue(msgId, out var entry)) continue;
-
-					if (!entry.IsPlural)
-						row[c] = entry.MsgStr ?? string.Empty;
-					else if (d.PluralForm >= 0 && entry.MsgStrForms != null && d.PluralForm < entry.MsgStrForms.Length)
-						row[c] = entry.MsgStrForms[d.PluralForm] ?? string.Empty;
-				}
-
 				newRows.Add(row);
 			}
 
 			// Dry-run: write preview file and return without touching the sheet.
 			if (_dryRun)
 			{
-				WritePushDryRunFile(_bridge, group, newRows);
+				WritePushDryRunFile(_bridge, group, newRows, cellFills);
 				return;
 			}
+
+			if (cellFills.Count > 0)
+			{
+				try
+				{
+					WriteSheetCells(spreadsheetId, token, sheetName, cellFills);
+				}
+				catch (Exception ex)
+				{
+					EditorUtility.DisplayDialog("Push new keys – Error",
+						$"Failed to fill empty cells:\n{ex.Message}", "OK");
+					UiLog.LogError($"{nameof(LocaGettextSheetsSyncer)}: Failed to fill empty cells: {ex}");
+					return;
+				}
+			}
+
+			if (newRows.Count > 0)
+			{
+				try
+				{
+					AppendNewRows(_bridge, spreadsheetId, token, sheetName, sheetId, sheetValues, newRows);
+				}
+				catch (Exception ex)
+				{
+					EditorUtility.DisplayDialog("Push new keys – Error",
+						$"Failed to append rows:\n{ex.Message}", "OK");
+					UiLog.LogError($"{nameof(LocaGettextSheetsSyncer)}: Failed to append rows: {ex}");
+					return;
+				}
+			}
+
+			int filledRows = cellFills.Select(_f => _f.RowIndex0).Distinct().Count();
+			EditorUtility.DisplayDialog("Push new keys",
+				$"Appended {newKeys.Count} new key(s) to the sheet.\n" +
+				$"Filled {cellFills.Count} empty cell(s) in {filledRows} existing row(s).", "OK");
+			UiLog.Log($"{nameof(LocaGettextSheetsSyncer)}: Pushed {newKeys.Count} new key(s) and filled {cellFills.Count} empty cell(s) " +
+				$"in {filledRows} row(s) of sheet '{spreadsheetId}'.");
+
+			SaveSheetXlsxBackup(_bridge, spreadsheetId, token);
+		}
+
+		// Appends the new rows (and a header row to an empty sheet) and highlights them. Throws on a failed append;
+		// the highlight is best-effort.
+		private static void AppendNewRows(LocaExcelBridge _bridge, string _spreadsheetId, string _token, string _sheetName,
+			int _sheetId, List<List<string>> _sheetValues, List<List<string>> _newRows)
+		{
+			int numCols = _bridge.NumColumns;
+
+			// If the sheet has no header row yet, create it from the bridge column definitions.
+			if (_sheetValues.Count == 0 || (_sheetValues.Count == 1 && _sheetValues[0].All(string.IsNullOrEmpty)))
+			{
+				var header = new List<string>(numCols);
+				for (int c = 0; c < numCols; c++)
+				{
+					var d = _bridge.GetColumnDescription(c);
+					header.Add(d?.Description ?? string.Empty);
+				}
+				AppendSheetRows(_spreadsheetId, _token, _sheetName, new List<List<string>> { header });
+			}
+
+			string appendedRange = AppendSheetRows(_spreadsheetId, _token, _sheetName, _newRows);
+
+			// Highlight the key cell of every new row so translators can spot them easily.
+			// Highlighting is skipped when the configured colour has zero alpha.
+			if (string.IsNullOrEmpty(appendedRange) || !TryParseRangeStartRow(appendedRange, out int startRowIndex))
+				return;
+
+			var highlightColor = UiToolkitConfiguration.Instance != null
+				? UiToolkitConfiguration.Instance.NewKeyHighlightColor
+				: new UnityEngine.Color(1.0f, 0.95f, 0.2f, 1.0f);
+
+			if (highlightColor.a <= 0f)
+				return;
 
 			try
 			{
-				// If the sheet has no header row yet, create it from the bridge column definitions.
-				if (sheetValues.Count == 0 || (sheetValues.Count == 1 && sheetValues[0].All(string.IsNullOrEmpty)))
-				{
-					var header = new List<string>(_bridge.NumColumns);
-					for (int c = 0; c < _bridge.NumColumns; c++)
-					{
-						var d = _bridge.GetColumnDescription(c);
-						header.Add(d?.Description ?? string.Empty);
-					}
-					AppendSheetRows(spreadsheetId, token, sheetName, new List<List<string>> { header });
-				}
-
-				string appendedRange = AppendSheetRows(spreadsheetId, token, sheetName, newRows);
-
-				// Highlight the key cell of every new row so translators can spot them easily.
-				// Highlighting is skipped when the configured colour has zero alpha.
-				if (!string.IsNullOrEmpty(appendedRange) &&
-				    TryParseRangeStartRow(appendedRange, out int startRowIndex))
-				{
-					var highlightColor = UiToolkitConfiguration.Instance != null
-						? UiToolkitConfiguration.Instance.NewKeyHighlightColor
-						: new UnityEngine.Color(1.0f, 0.95f, 0.2f, 1.0f);
-
-					if (highlightColor.a > 0f)
-					{
-						try
-						{
-							ApplyColumnBackground(spreadsheetId, token, sheetId,
-								startRowIndex, newRows.Count, 0, numCols,
-								highlightColor.r, highlightColor.g, highlightColor.b);
-						}
-						catch (Exception ex)
-						{
-							// Non-fatal — data was pushed successfully, formatting is best-effort.
-							UiLog.LogWarning($"{nameof(LocaGettextSheetsSyncer)}: Could not apply row highlight " +
-								$"(sheetId={sheetId}, rows={startRowIndex}..{startRowIndex + newRows.Count}, cols=0..{numCols}, range='{appendedRange}'): {ex}");
-						}
-					}
-				}
+				ApplyColumnBackground(_spreadsheetId, _token, _sheetId,
+					startRowIndex, _newRows.Count, 0, numCols,
+					highlightColor.r, highlightColor.g, highlightColor.b);
 			}
 			catch (Exception ex)
 			{
-				EditorUtility.DisplayDialog("Push new keys – Error",
-					$"Failed to append rows:\n{ex.Message}", "OK");
-				UiLog.LogError($"{nameof(LocaGettextSheetsSyncer)}: Failed to append rows: {ex}");
-				return;
+				// Non-fatal — data was pushed successfully, formatting is best-effort.
+				UiLog.LogWarning($"{nameof(LocaGettextSheetsSyncer)}: Could not apply row highlight " +
+					$"(sheetId={_sheetId}, rows={startRowIndex}..{startRowIndex + _newRows.Count}, cols=0..{numCols}, range='{appendedRange}'): {ex}");
+			}
+		}
+
+		/// <summary>
+		/// One cell of an existing sheet row that <see cref="PushNewKeysToSheets"/> fills: it is empty in the
+		/// sheet and the PO files have a value for it.
+		/// </summary>
+		internal readonly struct CellFill
+		{
+			public readonly int RowIndex0;
+			public readonly int ColIndex;
+			public readonly string Key;
+			public readonly string Value;
+
+			public CellFill(int _rowIndex0, int _colIndex, string _key, string _value)
+			{
+				RowIndex0 = _rowIndex0;
+				ColIndex  = _colIndex;
+				Key       = _key;
+				Value     = _value;
+			}
+		}
+
+		/// <summary>
+		/// Finds the empty cells of the sheet's existing rows that the PO files can fill.
+		/// A row counts from <paramref name="_startRow"/> on and only when its key (normalized as the push compares
+		/// keys) passes <paramref name="_isKnownKey"/>. A cell counts when it is empty in the sheet (a row the API
+		/// returns shorter than <paramref name="_numCols"/> has empty cells at its end) and
+		/// <paramref name="_poValue"/> returns a non-empty value for the key and column. Cells with a value are never
+		/// returned, so filling them cannot overwrite a translator's work.
+		/// </summary>
+		internal static List<CellFill> FindEmptyCellFills(List<List<string>> _sheetValues, int _startRow, int _keyColIdx,
+			int _numCols, Func<string, bool> _isKnownKey, Func<string, int, string> _poValue)
+		{
+			var result = new List<CellFill>();
+			if (_sheetValues == null)
+				return result;
+
+			for (int r = Math.Max(0, _startRow); r < _sheetValues.Count; r++)
+			{
+				var row = _sheetValues[r];
+				if (row == null || _keyColIdx >= row.Count || string.IsNullOrEmpty(row[_keyColIdx]))
+					continue;
+
+				string key = NormalizeMsgId(row[_keyColIdx]);
+				if (!_isKnownKey(key))
+					continue;
+
+				for (int c = 0; c < _numCols; c++)
+				{
+					if (c == _keyColIdx)
+						continue;
+
+					bool isEmpty = c >= row.Count || string.IsNullOrEmpty(row[c]);
+					if (!isEmpty)
+						continue;
+
+					string value = _poValue(key, c);
+					if (string.IsNullOrEmpty(value))
+						continue;
+
+					result.Add(new CellFill(r, c, key, value));
+				}
 			}
 
-			EditorUtility.DisplayDialog("Push new keys",
-				$"Successfully appended {newKeys.Count} new key(s) to the sheet.", "OK");
-			UiLog.Log($"{nameof(LocaGettextSheetsSyncer)}: Pushed {newKeys.Count} new key(s) to sheet '{spreadsheetId}'.");
+			return result;
+		}
 
-			SaveSheetXlsxBackup(_bridge, spreadsheetId, token);
+		// Writes single cells in one values:batchUpdate request (RAW, so the sheet keeps "1/2" or "00:00" as text).
+		private static void WriteSheetCells(string _spreadsheetId, string _token, string _sheetName, List<CellFill> _cells)
+		{
+			string url  = $"https://sheets.googleapis.com/v4/spreadsheets/{_spreadsheetId}/values:batchUpdate";
+			string json = BuildCellUpdatesJson(_sheetName, _cells);
+
+			using var client = new HttpClient();
+			client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+
+			var content  = new StringContent(json, Encoding.UTF8, "application/json");
+			var response = client.PostAsync(url, content).GetAwaiter().GetResult();
+			string body  = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+			if (!response.IsSuccessStatusCode)
+				throw new InvalidOperationException($"Sheets API values:batchUpdate error {(int)response.StatusCode}: {body}");
+		}
+
+		/// <summary>Builds the values:batchUpdate body that writes each cell into its own A1 range.</summary>
+		internal static string BuildCellUpdatesJson(string _sheetName, List<CellFill> _cells)
+		{
+			// A1 notation quotes the sheet name; a quote inside it is doubled.
+			string sheet = "'" + (_sheetName ?? string.Empty).Replace("'", "''") + "'";
+
+			var sb = new StringBuilder();
+			sb.Append("{\"valueInputOption\":\"RAW\",\"data\":[");
+			for (int i = 0; i < _cells.Count; i++)
+			{
+				var cell = _cells[i];
+				if (i > 0) sb.Append(',');
+				sb.Append("{\"range\":\"");
+				sb.Append(JsonEscape($"{sheet}!{ColumnLetter(cell.ColIndex)}{cell.RowIndex0 + 1}"));
+				sb.Append("\",\"values\":[[\"");
+				sb.Append(JsonEscape(cell.Value));
+				sb.Append("\"]]}");
+			}
+			sb.Append("]}");
+			return sb.ToString();
+		}
+
+		/// <summary>Converts a zero-based column index to a Sheets column letter (A, B, …, Z, AA, …).</summary>
+		internal static string ColumnLetter(int _col)
+		{
+			string result = string.Empty;
+			int n = _col + 1;
+			while (n > 0)
+			{
+				int rem = (n - 1) % 26;
+				result = (char)('A' + rem) + result;
+				n = (n - 1) / 26;
+			}
+			return result;
 		}
 
 		// -----------------------------------------------------------------------
@@ -757,10 +918,12 @@ namespace GuiToolkit.Editor
 		// -----------------------------------------------------------------------
 
 		/// <summary>
-		/// Writes a TSV preview of the keys that <see cref="PushNewKeysToSheets"/> would append,
-		/// saved to <c>./Temp/PushKeysDryRun[_group].txt</c>. Opens the file when the user clicks OK.
+		/// Writes a TSV preview of the keys that <see cref="PushNewKeysToSheets"/> would append and of the empty
+		/// cells of existing rows it would fill, saved to <c>./Temp/PushKeysDryRun[_group].txt</c>.
+		/// Opens the file when the user clicks OK.
 		/// </summary>
-		private static void WritePushDryRunFile(LocaExcelBridge _bridge, string _group, List<List<string>> _newRows)
+		private static void WritePushDryRunFile(LocaExcelBridge _bridge, string _group, List<List<string>> _newRows,
+			List<CellFill> _cellFills)
 		{
 			string tempDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Temp"));
 			Directory.CreateDirectory(tempDir);
@@ -806,12 +969,29 @@ namespace GuiToolkit.Editor
 				sb.AppendLine(string.Join("\t", parts));
 			}
 
+			// --- Section 3: empty cells of existing rows that would be filled ---
+			if (_cellFills.Count > 0)
+			{
+				sb.AppendLine();
+				sb.AppendLine();
+				sb.AppendLine();
+				sb.AppendLine("Sheet row\tColumn\tKey\tValue");
+				foreach (var fill in _cellFills)
+				{
+					var d = _bridge.GetColumnDescription(fill.ColIndex);
+					string column = $"{ColumnLetter(fill.ColIndex)} ({d?.Description ?? $"Col{fill.ColIndex}"})";
+					sb.AppendLine($"{fill.RowIndex0 + 1}\t{column}\t{EscapeControlChars(fill.Key)}\t{EscapeControlChars(fill.Value)}");
+				}
+			}
+
 			File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(false));
 			UiLog.Log($"{nameof(LocaGettextSheetsSyncer)}: Dry-run preview written to '{filePath}'.");
 
+			int filledRows = _cellFills.Select(_f => _f.RowIndex0).Distinct().Count();
 			bool open = EditorUtility.DisplayDialog(
 				"Push new keys – Dry Run",
-				$"{_newRows.Count} key(s) would be pushed to the sheet.\n\nPreview saved to:\n{filePath}",
+				$"{_newRows.Count} key(s) would be pushed to the sheet.\n" +
+				$"{_cellFills.Count} empty cell(s) in {filledRows} existing row(s) would be filled.\n\nPreview saved to:\n{filePath}",
 				"Open file", "Close");
 
 			if (open)

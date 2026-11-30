@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using GuiToolkit;
 using GuiToolkit.Editor;
@@ -319,6 +320,141 @@ namespace GuiToolkit.Test
 			var result   = LocaGettextSheetsSyncer.FindNewKeys(existing, all);
 
 			Assert.That(result, Is.EqualTo(new List<string> { "b", "d" }));
+		}
+
+		// -----------------------------------------------------------------------
+		// FindEmptyCellFills
+		// -----------------------------------------------------------------------
+
+		// Sheet layout of these tests: column 0 = key, columns 1..3 = translations (en, de, fr).
+		private static readonly Dictionary<string, string[]> s_po = new()
+		{
+			{ "Hello", new[] { "Hello", "Hallo", "Bonjour" } },
+			{ "Bye",   new[] { "Bye", "Tschüss", "" } },
+		};
+
+		private static string PoValue( string _key, int _col )
+			=> s_po.TryGetValue(_key, out var values) && _col >= 1 && _col <= values.Length ? values[_col - 1] : null;
+
+		private static List<LocaGettextSheetsSyncer.CellFill> Fills( List<List<string>> _sheet, int _startRow = 1 )
+			=> LocaGettextSheetsSyncer.FindEmptyCellFills(_sheet, _startRow, 0, 4, s_po.ContainsKey, PoValue);
+
+		[Test]
+		public void FindEmptyCellFills_EmptyRow_FillsEveryTranslation()
+		{
+			var sheet = new List<List<string>>
+			{
+				new() { "key", "en", "de", "fr" },
+				new() { "Hello", "", "", "" },
+			};
+
+			var fills = Fills(sheet);
+
+			Assert.That(fills.Count, Is.EqualTo(3));
+			Assert.That(fills.Select(f => f.ColIndex), Is.EqualTo(new[] { 1, 2, 3 }));
+			Assert.That(fills.Select(f => f.Value), Is.EqualTo(new[] { "Hello", "Hallo", "Bonjour" }));
+			Assert.That(fills.All(f => f.RowIndex0 == 1 && f.Key == "Hello"));
+		}
+
+		[Test]
+		public void FindEmptyCellFills_CellWithValue_IsNeverOverwritten()
+		{
+			var sheet = new List<List<string>>
+			{
+				new() { "key", "en", "de", "fr" },
+				new() { "Hello", "Hello", "Servus", "" },
+			};
+
+			var fills = Fills(sheet);
+
+			Assert.That(fills.Count, Is.EqualTo(1));
+			Assert.That(fills[0].ColIndex, Is.EqualTo(3));
+			Assert.That(fills[0].Value, Is.EqualTo("Bonjour"));
+		}
+
+		[Test]
+		public void FindEmptyCellFills_ShortRow_TrailingCellsCountAsEmpty()
+		{
+			// The Sheets API leaves out empty cells at a row's end.
+			var sheet = new List<List<string>>
+			{
+				new() { "key", "en", "de", "fr" },
+				new() { "Hello", "Hello" },
+			};
+
+			var fills = Fills(sheet);
+
+			Assert.That(fills.Select(f => f.ColIndex), Is.EqualTo(new[] { 2, 3 }));
+		}
+
+		[Test]
+		public void FindEmptyCellFills_NoPoValue_LeavesCellEmpty()
+		{
+			var sheet = new List<List<string>>
+			{
+				new() { "key", "en", "de", "fr" },
+				new() { "Bye", "", "", "" },
+			};
+
+			var fills = Fills(sheet);
+
+			Assert.That(fills.Select(f => f.ColIndex), Is.EqualTo(new[] { 1, 2 }));
+		}
+
+		[Test]
+		public void FindEmptyCellFills_UnknownKeyHeaderAndEmptyKey_AreSkipped()
+		{
+			var sheet = new List<List<string>>
+			{
+				new() { "Hello", "", "", "" },   // header row (before startRow), even with a known key
+				new() { "Unknown", "", "", "" },
+				new() { "", "", "", "" },
+				new(),
+			};
+
+			Assert.That(Fills(sheet), Is.Empty);
+		}
+
+		[Test]
+		public void FindEmptyCellFills_KeyWithCrlf_MatchesNormalized()
+		{
+			var sheet = new List<List<string>>
+			{
+				new() { "key", "en", "de", "fr" },
+				new() { "Hello\r\n", "x", "x", "" },
+			};
+
+			var fills = Fills(sheet);
+
+			Assert.That(fills.Count, Is.EqualTo(1));
+			Assert.That(fills[0].Key, Is.EqualTo("Hello"));
+		}
+
+		[Test]
+		public void ColumnLetter_ConvertsZeroBasedIndex()
+		{
+			Assert.That(LocaGettextSheetsSyncer.ColumnLetter(0), Is.EqualTo("A"));
+			Assert.That(LocaGettextSheetsSyncer.ColumnLetter(25), Is.EqualTo("Z"));
+			Assert.That(LocaGettextSheetsSyncer.ColumnLetter(26), Is.EqualTo("AA"));
+			Assert.That(LocaGettextSheetsSyncer.ColumnLetter(27), Is.EqualTo("AB"));
+		}
+
+		[Test]
+		public void BuildCellUpdatesJson_QuotesSheetNameAndEscapesValues()
+		{
+			var cells = new List<LocaGettextSheetsSyncer.CellFill>
+			{
+				new(2219, 1, "k", "Say \"hi\""),
+				new(2219, 2, "k", "1/2"),
+			};
+
+			string json = LocaGettextSheetsSyncer.BuildCellUpdatesJson("Tom's sheet", cells);
+
+			Assert.That(json, Is.EqualTo(
+				"{\"valueInputOption\":\"RAW\",\"data\":[" +
+				"{\"range\":\"'Tom''s sheet'!B2220\",\"values\":[[\"Say \\\"hi\\\"\"]]}," +
+				"{\"range\":\"'Tom''s sheet'!C2220\",\"values\":[[\"1/2\"]]}" +
+				"]}"));
 		}
 
 		// -----------------------------------------------------------------------

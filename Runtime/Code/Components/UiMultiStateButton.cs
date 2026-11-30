@@ -51,7 +51,10 @@ namespace GuiToolkit
 		private readonly Dictionary<string, int> m_StateDict = new();
 
 		/// <summary>
-		/// Current state index (0-based). Setter clamps and updates visuals.
+		/// Current state index (0-based). Setter clamps, updates visuals and fires <see cref="OnStateChanged"/> when
+		/// the state changes, as a click does. To only show a state that comes from elsewhere (a model, a setting),
+		/// use <see cref="SetStateIndexWithoutNotify"/>: a listener that stores the state would otherwise store
+		/// its own display as the user's choice.
 		/// </summary>
 		public int CurrentStateIndex
 		{
@@ -96,6 +99,26 @@ namespace GuiToolkit
 		}
 
 		public IReadOnlyList<State> States => m_states;
+
+		/// <summary>
+		/// Sets the state by index (clamped) and updates the visuals without firing <see cref="OnStateChanged"/>,
+		/// like <c>Toggle.SetIsOnWithoutNotify</c>. For showing a state the button did not cause.
+		/// </summary>
+		/// <param name="_index">0-based state index; clamped to the configured states.</param>
+		/// <param name="_instant">Apply the colors without the transition tween.</param>
+		public void SetStateIndexWithoutNotify(int _index, bool _instant = false) => SetStateIndex(_index, _instant, false);
+
+		/// <summary>
+		/// Sets the state by name and updates the visuals without firing <see cref="OnStateChanged"/>.
+		/// An unknown name changes nothing.
+		/// </summary>
+		/// <param name="_name">Name of a configured state.</param>
+		/// <param name="_instant">Apply the colors without the transition tween.</param>
+		public void SetStateNameWithoutNotify(string _name, bool _instant = false)
+		{
+			if (_name != null && m_StateDict.TryGetValue(_name, out var stateIdx))
+				SetStateIndex(stateIdx, _instant, false);
+		}
 
 		protected override void Awake()
 		{
@@ -173,7 +196,7 @@ namespace GuiToolkit
 			SetStateIndex(index, _instant);
 		}
 
-		private void SetStateIndex(int _index, bool _instant)
+		private void SetStateIndex(int _index, bool _instant, bool _notify = true)
 		{
 			if (m_states.Count == 0)
 				return;
@@ -191,7 +214,7 @@ namespace GuiToolkit
 			if (m_stateImage != null)
 				ApplyColor(m_stateImage, _instant, m_stateImage.Color, state.IconColor, ref m_iconTween);
 
-			if (OnStateChanged != null)
+			if (_notify && OnStateChanged != null)
 				OnStateChanged.Invoke();
 		}
 
