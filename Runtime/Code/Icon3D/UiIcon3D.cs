@@ -78,6 +78,8 @@ namespace GuiToolkit
 		[SerializeField][Min(0.01f)] private float m_animationSpeed = 1;
 		[Tooltip("Animated mode: seconds the animation is advanced before its first frame, so icons of the same animation start at different points")]
 		[SerializeField][Min(0)] private float m_animationStartTime;
+		[Tooltip("Animated mode: the view turns around the vertical axis by this many degrees per second (negative: the other way), without a new render; 0 = no turn")]
+		[SerializeField] private float m_spinSpeed;
 		[Tooltip("Multiplier for the texture size, e.g. 2 for supersampling or 0.5 to save memory")]
 		[SerializeField][Min(0.05f)] private float m_resolutionScale = 1;
 		[Tooltip("Pixels per canvas unit for world space canvases, where the canvas scale factor is meaningless")]
@@ -95,7 +97,27 @@ namespace GuiToolkit
 		private float m_nextRefreshTime;
 		private string m_shownSignature;
 		private string m_pendingSignature;
+		// Degrees the view has turned so far (SpinSpeed); a new render of the icon takes over at the same angle
+		private float m_spinAngle;
 		private bool m_paused;
+
+		/// <summary>
+		/// Animated mode: degrees per second the view turns around the vertical axis (negative: the other way); 0 stands
+		/// still at the angle reached. Turns the framing of the shown render, so unlike <see cref="ViewRotation"/> it
+		/// needs no new render and the animation plays on. The framed box stays the one of the entry pose.
+		/// </summary>
+		public float SpinSpeed
+		{
+			get => m_spinSpeed;
+			set => m_spinSpeed = value;
+		}
+
+		/// <summary>Animated mode: the angle the view has turned (<see cref="SpinSpeed"/>), in degrees; set it to start elsewhere.</summary>
+		public float SpinAngle
+		{
+			get => m_spinAngle;
+			set => m_spinAngle = Mathf.Repeat(value, 360f);
+		}
 
 		public GameObject Prefab
 		{
@@ -449,6 +471,14 @@ namespace GuiToolkit
 			// Pausing only holds an animation that plays; the other modes decide themselves
 			if (m_mode == EMode.Animated && m_shown != null && m_shown.IsAnimated)
 				m_shown.IsPlaying = !m_paused;
+
+			// The turn of the view, on the shown render and on the one on its way (it takes over at the same angle)
+			if (m_mode == EMode.Animated && !m_paused && m_spinSpeed != 0f)
+				m_spinAngle = Mathf.Repeat(m_spinAngle + m_spinSpeed * Time.unscaledDeltaTime, 360f);
+			if (m_shown != null)
+				m_shown.SpinAngle = m_spinAngle;
+			if (m_pending != null)
+				m_pending.SpinAngle = m_spinAngle;
 
 			if (m_mode == EMode.Periodic && m_shown != null && Time.realtimeSinceStartup >= m_nextRefreshTime)
 			{

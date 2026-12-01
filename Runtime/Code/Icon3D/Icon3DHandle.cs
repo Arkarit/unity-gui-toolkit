@@ -109,6 +109,20 @@ namespace GuiToolkit
 			}
 		}
 
+		/// <summary>
+		/// Animated icons only: degrees the view is turned around the world's vertical axis, on top of the framing fixed
+		/// when the instance was made. Takes effect with the next frame rendered, without a new render.
+		/// </summary>
+		public float SpinAngle
+		{
+			get => m_request?.SpinAngle ?? 0f;
+			set
+			{
+				if (m_request != null && m_request.IsAnimated)
+					m_request.SpinAngle = value;
+			}
+		}
+
 		internal Icon3DRequest Request => m_request;
 
 		public void Release()
@@ -171,6 +185,8 @@ namespace GuiToolkit
 		public GameObject Instance;
 		public Bounds FitBounds;
 		public Quaternion FitRotation;
+		// Degrees the view is turned around the world's vertical axis on top of FitRotation (UiIcon3D.SpinSpeed)
+		public float SpinAngle;
 		public double LastAnimationTime;
 		public readonly List<Renderer> Renderers = new();
 		public readonly List<SkinnedMeshRenderer> Skinned = new();   // switched on for the icon's own render only

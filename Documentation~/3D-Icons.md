@@ -183,6 +183,10 @@ How animated icons behave:
 - **Nothing falls asleep or wanders off.** Animators run with `AlwaysAnimate` and without root motion. Skinned
   meshes and particles keep updating although no real camera looks at them.
 - **Framing is computed once,** from the entry pose. Per frame, the image would pump with the animation.
+- **Spin.** *Spin Speed* (degrees per second, negative the other way) turns that fixed view around the vertical axis,
+  a turntable around the playing object. It needs no new render, unlike changing *View Rotation*, which starts a new
+  one each time (changed every frame, no image would ever show). The framed box stays the entry pose's: leave some
+  room for arms that reach out sideways. `SpinAngle` reads or sets the angle reached; the handle has `SpinAngle` too.
 - **Off-screen icons are not rendered.** An animated icon that is off screen or culled by a `RectMask2D` keeps
   animating, but costs no render.
 - **Switching to Static freezes the current frame.** No new render happens, because it would show the entry pose,

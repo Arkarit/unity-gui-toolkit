@@ -706,7 +706,11 @@ namespace GuiToolkit
 				SetAnimatedVisible(_request, true);
 				try
 				{
-					RenderInstance(_request, preset, _request.FitBounds, _request.FitRotation);
+					// The spin turns the fixed view around the world's vertical axis; the framed box stays the entry pose's
+					var rotation = _request.SpinAngle != 0f
+						? Quaternion.Euler(0f, _request.SpinAngle, 0f) * _request.FitRotation
+						: _request.FitRotation;
+					RenderInstance(_request, preset, _request.FitBounds, rotation);
 				}
 				finally
 				{
