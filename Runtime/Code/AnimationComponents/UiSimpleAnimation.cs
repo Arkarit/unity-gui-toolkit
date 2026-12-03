@@ -172,6 +172,33 @@ namespace GuiToolkit
 			get => m_posYCurve;
 			set { Stop(); m_posYCurve = value; }
 		}
+
+		[SerializeField][Optional]
+		protected RectTransform m_positionStartReference;
+
+		/// <summary>
+		/// Optional: the position animation starts where this rect is - the target's centre on the reference's centre -
+		/// instead of at <see cref="PosXStart"/> / <see cref="PosYStart"/> (for the animated axes; the end stays). Measured
+		/// each time the animation begins, in either direction, so a reference that moved (a button in a scrolled list) is
+		/// met where it is now: a dialog grows out of the button it was opened from, and shrinks back into it. The target's
+		/// start scale is taken into account (its centre, not its pivot, lands on the reference); its rotation is not.
+		/// Settable at runtime, since the reference usually lives in another hierarchy. Null: the start values as set.
+		/// </summary>
+		public RectTransform PositionStartReference
+		{
+			get => m_positionStartReference;
+			set
+			{
+				Stop();
+				m_positionStartReference = value;
+				m_hasReferenceStart = false;
+			}
+		}
+
+		// The start measured from m_positionStartReference when the animation began, in the units of Pos X/Y Start. Not
+		// written to the serialized start values: an editor preview would otherwise save it into the asset.
+		private Vector2 m_referenceStart;
+		private bool m_hasReferenceStart;
 		#endregion
 
 		#region Rotation
@@ -739,6 +766,59 @@ namespace GuiToolkit
 		}
 #endif
 
+		protected override void OnBeginAnimate()
+		{
+			base.OnBeginAnimate();
+			UpdateReferenceStart();
+		}
+
+		// Where the target has to start for its centre to be on the reference's centre, in its anchored position (divided by
+		// the canvas scaler ratio AnimatePosition multiplies with). Done in the target's parent space: the reference may be
+		// anywhere, even on another canvas.
+		private void UpdateReferenceStart()
+		{
+			m_hasReferenceStart = false;
+			if (m_positionStartReference == null || m_target == null)
+				return;
+
+			if (!m_flagsSet)
+				InitFlags();
+
+			var parent = m_target.parent as RectTransform;
+			if (!m_animatePosition || parent == null)
+				return;
+
+			Vector2 referenceCentre = parent.InverseTransformPoint(m_positionStartReference.TransformPoint(m_positionStartReference.rect.center));
+			// what the anchored position leaves out of the local position: the anchors' reference point, fixed while the
+			// parent's size and the anchors stay
+			Vector2 anchoredToLocal = (Vector2)m_target.localPosition - m_target.anchoredPosition;
+			// the rect's centre from its pivot, at the scale the animation starts with
+			Vector2 centreFromPivot = Vector2.Scale(m_target.rect.center, StartScale());
+			Vector2 start = referenceCentre - anchoredToLocal - centreFromPivot;
+
+			m_referenceStart = new Vector2(start.x / xRatio, start.y / yRatio);
+			m_hasReferenceStart = true;
+			Log($"UpdateReferenceStart() reference:{m_positionStartReference.gameObject.name}, start:{m_referenceStart}");
+		}
+
+		// The target's scale at the beginning of the animation (normalized time 0), as AnimateScale sets it.
+		private Vector2 StartScale()
+		{
+			Vector2 scale = m_target.localScale;
+			if (!m_animateScale)
+				return scale;
+
+			if ((m_scaleLocked || m_animateScaleX) && m_scaleXCurve != null)
+				scale.x = Mathf.LerpUnclamped(m_scaleXStart, m_scaleXEnd, m_scaleXCurve.Evaluate(0));
+
+			if (m_scaleLocked)
+				scale.y = scale.x;
+			else if (m_animateScaleY && m_scaleYCurve != null)
+				scale.y = Mathf.LerpUnclamped(m_scaleYStart, m_scaleYEnd, m_scaleYCurve.Evaluate(0));
+
+			return scale;
+		}
+
 		protected override void OnAnimate(float _normalizedTime)
 		{
 			Log($"OnAnimate({_normalizedTime}) m_support:{m_support} m_flagsSet: {m_flagsSet} m_target.gameObject:{(m_target == null ? "null" : m_target.gameObject.name) }");
@@ -838,11 +918,18 @@ namespace GuiToolkit
 		{
 			Vector2 pos = m_target.anchoredPosition;
 
+			// animated without a beginning (Set On Start): measured now
+			if (!m_hasReferenceStart && m_positionStartReference != null)
+				UpdateReferenceStart();
+
+			float startX = m_hasReferenceStart ? m_referenceStart.x : m_posXStart;
+			float startY = m_hasReferenceStart ? m_referenceStart.y : m_posYStart;
+
 			if (m_animatePositionX)
-				pos.x = Mathf.LerpUnclamped(m_posXStart, m_posXEnd, m_posXCurve.Evaluate(_normalizedTime)) * xRatio;
+				pos.x = Mathf.LerpUnclamped(startX, m_posXEnd, m_posXCurve.Evaluate(_normalizedTime)) * xRatio;
 
 			if (m_animatePositionY)
-				pos.y = Mathf.LerpUnclamped(m_posYStart, m_posYEnd, m_posYCurve.Evaluate(_normalizedTime)) * yRatio;
+				pos.y = Mathf.LerpUnclamped(startY, m_posYEnd, m_posYCurve.Evaluate(_normalizedTime)) * yRatio;
 
 			Log($"AnimatePosition({_normalizedTime}), pos:{pos}");
 			m_target.anchoredPosition = pos;

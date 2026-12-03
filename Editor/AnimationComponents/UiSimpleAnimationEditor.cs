@@ -18,6 +18,7 @@ namespace GuiToolkit.Editor
 		protected SerializedProperty m_posYStartProp;
 		protected SerializedProperty m_posYEndProp;
 		protected SerializedProperty m_posYCurveProp;
+		protected SerializedProperty m_positionStartReferenceProp;
 		protected SerializedProperty m_rotZStartProp;
 		protected SerializedProperty m_rotZEndProp;
 		protected SerializedProperty m_rotZCurveProp;
@@ -78,6 +79,7 @@ namespace GuiToolkit.Editor
 			m_posYStartProp = serializedObject.FindProperty("m_posYStart");
 			m_posYEndProp = serializedObject.FindProperty("m_posYEnd");
 			m_posYCurveProp = serializedObject.FindProperty("m_posYCurve");
+			m_positionStartReferenceProp = serializedObject.FindProperty("m_positionStartReference");
 			m_rotZStartProp = serializedObject.FindProperty("m_rotZStart");
 			m_rotZEndProp = serializedObject.FindProperty("m_rotZEnd");
 			m_rotZCurveProp = serializedObject.FindProperty("m_rotZCurve");
@@ -168,6 +170,19 @@ namespace GuiToolkit.Editor
 				EditorGUILayout.PropertyField(m_posYStartProp, new GUIContent("Start"));
 				EditorGUILayout.PropertyField(m_posYEndProp, new GUIContent("End"));
 				EditorGUILayout.PropertyField(m_posYCurveProp, new GUIContent("Norm. Curve"));
+				EditorGUILayout.Space();
+			}
+
+			if (support.HasFlags(UiSimpleAnimation.ESupport.PositionX) || support.HasFlags(UiSimpleAnimation.ESupport.PositionY))
+			{
+				EditorGUILayout.PropertyField(m_positionStartReferenceProp, new GUIContent("Start At",
+					"Optional: the movement starts where this rect is (the target's centre on its centre, at the start scale) " +
+					"instead of at the Start values above. Measured each time the animation begins, also backwards. Usually set " +
+					"at runtime (PositionStartReference), e.g. to the button a dialog grows out of."));
+				if (m_positionStartReferenceProp.objectReferenceValue != null && !m_positionStartReferenceProp.hasMultipleDifferentValues)
+				{
+					EditorGUILayout.HelpBox("The Start values above are not used while Start At is set; End still is.", MessageType.Info);
+				}
 				EditorGUILayout.Space();
 			}
 
