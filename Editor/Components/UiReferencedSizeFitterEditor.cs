@@ -18,6 +18,7 @@ namespace GuiToolkit.Editor
 		private SerializedProperty m_paddingBottom;
 		private SerializedProperty m_maxWidth;
 		private SerializedProperty m_maxHeight;
+		private SerializedProperty m_wrapAbove;
 		private SerializedProperty m_layoutPriority;
 
 		private void OnEnable()
@@ -31,6 +32,7 @@ namespace GuiToolkit.Editor
 			m_paddingBottom = serializedObject.FindProperty("m_paddingBottom");
 			m_maxWidth = serializedObject.FindProperty("m_maxWidth");
 			m_maxHeight = serializedObject.FindProperty("m_maxHeight");
+			m_wrapAbove = serializedObject.FindProperty("m_wrapAbove");
 			m_layoutPriority = serializedObject.FindProperty("m_layoutPriority");
 		}
 
@@ -62,6 +64,7 @@ namespace GuiToolkit.Editor
 				DrawPadding(m_paddingLeft, "Padding Left");
 				DrawPadding(m_paddingRight, "Padding Right");
 				DrawMax(m_maxWidth, "Max Width");
+				DrawWrapAbove();
 				EditorGUI.indentLevel--;
 			}
 
@@ -115,6 +118,42 @@ namespace GuiToolkit.Editor
 			{
 				EditorGUILayout.HelpBox("A maximum of exactly 0 collapses the size. Use a negative value for " +
 					"\"no maximum\".", MessageType.Warning);
+			}
+		}
+
+		private void DrawWrapAbove()
+		{
+			bool preferred = m_horizontalFit.hasMultipleDifferentValues
+				|| m_horizontalFit.enumValueIndex == (int)UiReferencedSizeFitter.EFitMode.PreferredSize;
+			if (!preferred)
+				return;
+
+			EditorGUILayout.PropertyField(m_wrapAbove, new GUIContent("Wrap Above",
+				"Balanced wrapping for a text. Up to this width (padding included) the text stays on one line; " +
+				"beyond it, it is wrapped into lines of about equal length instead of growing. While this " +
+				"component does not drive the height, the reference's height says how many lines there may " +
+				"be: a text that needs more gets wider, up to Max Width. Negative: never wrap."));
+
+			if (targets.Length != 1 || m_wrapAbove.hasMultipleDifferentValues || m_wrapAbove.floatValue < 0f)
+				return;
+
+			var fitter = (UiReferencedSizeFitter)target;
+			var text = fitter.Reference != null ? fitter.Reference.GetComponent<TMPro.TMP_Text>() : null;
+			if (fitter.Reference != null && text == null)
+			{
+				EditorGUILayout.HelpBox("Wrap Above only works on a TextMeshPro reference.", MessageType.Info);
+			}
+			else if (text != null && !UiReferencedSizeFitter.WrapsWords(text))
+			{
+				EditorGUILayout.HelpBox("The reference text has word wrapping switched off, so it is never wrapped.",
+					MessageType.Warning);
+			}
+
+			if (!m_maxWidth.hasMultipleDifferentValues && m_maxWidth.floatValue >= 0f
+			    && m_wrapAbove.floatValue >= m_maxWidth.floatValue)
+			{
+				EditorGUILayout.HelpBox("Wrap Above is not below Max Width, so the maximum is reached first and " +
+					"the text is never balanced.", MessageType.Info);
 			}
 		}
 

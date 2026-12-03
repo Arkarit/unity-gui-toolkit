@@ -21,6 +21,16 @@ namespace GuiToolkit
 	/// inside it. The height may then follow that wrapping, because it is measured against the width that
 	/// has already been applied - uGUI finishes the entire horizontal pass before starting the vertical
 	/// one (see LayoutRebuilder.Rebuild).
+	///
+	/// Balanced wrapping (<see cref="WrapAbove"/>): a text whose single line would be wider than that is
+	/// wrapped instead, at the narrowest width that keeps its number of lines, so the lines come out about
+	/// equally long - neither one endless line nor a full line and a lonely word below it. While this
+	/// component does not drive the height, the reference's own height says how many lines there may be:
+	/// a button keeps its height, and a long text gets as many lines as fit before the width grows again.
+	/// None of this depends on the size we produce either: every probe is a measurement at a width we
+	/// choose. With TMP's auto size switched on, TMP measures at its maximum size, so the result is the
+	/// width at which the text fits at full size, and auto size only shrinks it where even the maximum
+	/// width cannot hold it.
 	/// </summary>
 	[DisallowMultipleComponent]
 	[RequireComponent(typeof(RectTransform))]
@@ -50,6 +60,9 @@ namespace GuiToolkit
 		// Negative means "no maximum", the same way LayoutElement expresses "no value".
 		[SerializeField] private float m_maxWidth = -1f;
 		[SerializeField] private float m_maxHeight = -1f;
+
+		// Negative means "never wrap". Only for a TMP text measured at its preferred width.
+		[SerializeField] private float m_wrapAbove = -1f;
 
 		// Has to stay above LayoutElement's 1: LayoutUtility takes the MAXIMUM among the components of
 		// highest priority, so an equal priority would let an unclamped LayoutElement value win and the
@@ -97,6 +110,18 @@ namespace GuiToolkit
 		{
 			get => m_maxHeight;
 			set { m_maxHeight = value; SetDirty(); }
+		}
+
+		/// <summary>
+		/// Balanced wrapping: a text whose single line (padding included) would be wider than this is wrapped
+		/// into lines of about equal length instead of growing. Negative: never wrap. Applies only to a TMP
+		/// reference with word wrapping on, measured with <see cref="EFitMode.PreferredSize"/> horizontally;
+		/// <see cref="MaxWidth"/> stays the hard limit.
+		/// </summary>
+		public float WrapAbove
+		{
+			get => m_wrapAbove;
+			set { m_wrapAbove = value; SetDirty(); }
 		}
 
 		private RectTransform RectTransform =>
@@ -295,7 +320,11 @@ namespace GuiToolkit
 
 				// Infinite on both axes: nothing can wrap, so the answer is the single-line ideal width and
 				// it cannot depend on the size we are about to set. That is what keeps this from oscillating.
-				return text.GetPreferredValues(text.text, Mathf.Infinity, Mathf.Infinity).x;
+				float singleLine = text.GetPreferredValues(text.text, Mathf.Infinity, Mathf.Infinity).x;
+				if (m_wrapAbove >= 0f && WrapsWords(text))
+					return MeasureBalancedWidth(text, singleLine);
+
+				return singleLine;
 			}
 
 			return _mode == EFitMode.MinSize
@@ -322,6 +351,96 @@ namespace GuiToolkit
 				? LayoutUtility.GetMinHeight(m_reference)
 				: LayoutUtility.GetPreferredHeight(m_reference);
 		}
+
+		/// <summary>Whether the text breaks lines at all (TMP renamed the setting in Unity 6).</summary>
+		public static bool WrapsWords( TMP_Text _text )
+		{
+#if UNITY_6000_0_OR_NEWER
+			return _text.textWrappingMode == TextWrappingModes.Normal
+			       || _text.textWrappingMode == TextWrappingModes.PreserveWhitespace;
+#else
+			return _text.enableWordWrapping;
+#endif
+		}
+
+		// Width steps the search stops at, and what it adds on top so a rounding in TMP's own layout
+		// cannot push the last word into another line.
+		private const float BalancePrecision = 0.5f;
+		private const float BalanceSafety = 0.5f;
+		// Heights are compared with this much slack: TMP rounds its preferred values to 1/100.
+		private const float HeightTolerance = 0.1f;
+
+		/// <summary>
+		/// The width for <see cref="WrapAbove"/>, without padding, like the other measurements here.
+		///
+		/// Up to the wrap width the text stays on one line. Beyond it, it gets the number of lines it needs
+		/// at the wrap width, and then the narrowest width with that number of lines - which is what makes
+		/// the lines equally long ("text-wrap: balance" on the web). While the height is not ours, the
+		/// reference's height caps the number of lines (one line always counts as fitting, so a label
+		/// drawn a bit lower than the font is no reason to grow): a text that needs more lines than fit
+		/// gets wider instead, up to the maximum width, where TMP's own settings take over.
+		///
+		/// Assumes a wider area never needs more lines, which holds for TMP's greedy line breaking. Every
+		/// probe measures at a width chosen here, never at our own size, so nothing can oscillate. Costs a
+		/// dozen TMP measurements, only while the layout is dirty.
+		/// </summary>
+		private float MeasureBalancedWidth( TMP_Text _text, float _singleLine )
+		{
+			float padding = m_paddingLeft + m_paddingRight;
+			float wrap = m_wrapAbove - padding;
+			if (_singleLine <= wrap)
+				return _singleLine;
+
+			// No wider than the single line: beyond it there is nothing left to wrap.
+			float max = m_maxWidth >= 0f ? Mathf.Min(m_maxWidth - padding, _singleLine) : _singleLine;
+
+			// Narrower than the widest word, TMP would break inside the word.
+			float narrowest = MeasureWidestToken(_text);
+			wrap = Mathf.Max(wrap, narrowest);
+			if (wrap >= max)
+				return max;
+
+			string s = _text.text;
+			float margins = Mathf.Max(0f, _text.margin.x) + Mathf.Max(0f, _text.margin.z);
+			float height = HeightAt(_text, s, margins, wrap);
+
+			if (m_verticalFit == EFitMode.Unconstrained)
+			{
+				float oneLine = _text.GetPreferredValues(s, Mathf.Infinity, Mathf.Infinity).y;
+				float allowed = Mathf.Max(m_reference.rect.height, oneLine);
+				if (height > allowed + HeightTolerance)
+				{
+					if (HeightAt(_text, s, margins, max) > allowed + HeightTolerance)
+						return max;
+
+					return Mathf.Min(NarrowestWidth(_text, s, margins, allowed, wrap, max) + BalanceSafety, max);
+				}
+			}
+
+			return Mathf.Min(NarrowestWidth(_text, s, margins, height, narrowest, wrap) + BalanceSafety, max);
+		}
+
+		// The narrowest width in [_low, _high] at which the text is no higher than _height. _high has to
+		// qualify; _low may or may not.
+		private static float NarrowestWidth( TMP_Text _text, string _s, float _margins, float _height, float _low,
+			float _high )
+		{
+			while (_high - _low > BalancePrecision)
+			{
+				float mid = (_low + _high) * 0.5f;
+				if (HeightAt(_text, _s, _margins, mid) <= _height + HeightTolerance)
+					_high = mid;
+				else
+					_low = mid;
+			}
+
+			return _high;
+		}
+
+		// TMP takes the width of the area inside its margins and reports sizes with the margins added, so
+		// a width in our terms (margins included, as the single-line measurement has them) loses them here.
+		private static float HeightAt( TMP_Text _text, string _s, float _margins, float _width ) =>
+			_text.GetPreferredValues(_s, Mathf.Max(_width - _margins, 0.01f), Mathf.Infinity).y;
 
 		/// <summary>
 		/// The narrowest width the text can take without a word being broken.
