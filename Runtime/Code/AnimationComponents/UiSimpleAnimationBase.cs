@@ -18,7 +18,19 @@ namespace GuiToolkit
 
 		[Tooltip("Delay for the beginning of the animation (when played forwards)")]
 		[SerializeField] protected float m_delay = 0;
-		
+
+		[Tooltip("The animation starts only after this many good frames in a row (it shows its start meanwhile). While something " +
+		         "loads (a level, a routine), the frames take long, and an animation played into them jumps to its end. " +
+		         "0 or less: it starts right away.")]
+		[SerializeField] protected int m_waitForGoodFrames = 0;
+
+		[Tooltip("A frame is good when it takes at most this long (seconds, unscaled).")]
+		[SerializeField] protected float m_goodFrameMaxTime = 0.05f;
+
+		[Tooltip("The longest the animation waits for good frames (seconds, unscaled); it starts then anyway: a slow device may " +
+		         "never have any.")]
+		[SerializeField] protected float m_goodFramesMaxWait = 1.5f;
+
 		[Tooltip("Animation speed")]
 		[Range(0.01f, 100f)]
 		[SerializeField] protected float m_animationSpeed = 1;
@@ -116,6 +128,37 @@ namespace GuiToolkit
 			}
 		}
 		
+		/// <summary>Good frames in a row the animation waits for before it starts (see <see cref="GoodFrameMaxTime"/>); 0 or
+		/// less: it starts right away. Takes effect from the next Play.</summary>
+		public int WaitForGoodFrames
+		{
+			get => m_waitForGoodFrames;
+			set => m_waitForGoodFrames = value;
+		}
+
+		/// <summary>The longest a good frame takes (seconds, unscaled).</summary>
+		public float GoodFrameMaxTime
+		{
+			get => m_goodFrameMaxTime;
+			set => m_goodFrameMaxTime = value;
+		}
+
+		/// <summary>The longest the animation waits for good frames (seconds, unscaled) before it starts anyway.</summary>
+		public float GoodFramesMaxWait
+		{
+			get => m_goodFramesMaxWait;
+			set => m_goodFramesMaxWait = value;
+		}
+
+		/// <summary>Whether the animation has been played, but still waits for good frames (it is <see cref="IsPlaying"/>
+		/// then, at its start).</summary>
+		public bool IsWaitingForGoodFrames => IsPlaying && m_waitingForGoodFrames;
+
+		// The frame clock the wait reads; tests put their own frames in.
+		internal static Func<float> s_unscaledDeltaTime = () => Time.unscaledDeltaTime;
+		internal static Func<int> s_frameCount = () => Time.frameCount;
+		internal static Func<float> s_realtime = () => Time.realtimeSinceStartup;
+
 		public float Speed
 		{
 			get => m_animationSpeed;
@@ -270,6 +313,17 @@ namespace GuiToolkit
 		#endregion
 		private bool m_initAnimateDone = false;
 
+		// The wait for good frames (m_waitForGoodFrames): the master of the played animations (itself for the master) counts,
+		// every animation it plays holds while it waits and in the frame it lets go, so all of them start together.
+		private UiSimpleAnimationBase m_goodFramesMaster;
+		private bool m_waitingForGoodFrames;
+		private int m_goodFrames;
+		private int m_goodFramesWaitFrame;
+		private float m_goodFramesWaitSince;
+		private int m_goodFramesReleaseFrame = -1;
+		// EditorPlay: the inspector's preview doesn't wait
+		private bool m_skipGoodFramesWait;
+
 #if DEBUG_SIMPLE_ANIMATION
 			[SerializeField] protected bool m_debug;
 #endif
@@ -360,7 +414,14 @@ if (m_timingWorkaroundActive)
 	m_completeBackwardsTime += m_timingWorkaroundBackwardsBias;
 //
 
-			PlayRecursive(m_completeTime, m_completeBackwardsTime, 0, true, m_backwards, m_setLoopsForSlaves ? m_numberOfLoops : DONT_SET_LOOPS);
+			// the wait for good frames, before the animations below start (they show their start meanwhile)
+			m_waitingForGoodFrames = m_waitForGoodFrames > 0 && !m_skipGoodFramesWait;
+			m_goodFrames = 0;
+			m_goodFramesWaitFrame = s_frameCount();
+			m_goodFramesWaitSince = s_realtime();
+			m_goodFramesReleaseFrame = -1;
+
+			PlayRecursive(m_completeTime, m_completeBackwardsTime, 0, true, m_backwards, m_setLoopsForSlaves ? m_numberOfLoops : DONT_SET_LOOPS, this);
 		}
 
 #if UNITY_EDITOR
@@ -368,9 +429,43 @@ if (m_timingWorkaroundActive)
 		{
 			Log($"EditorPlay({_backwards})");
 			m_initAnimateDone = false;
-			Play(_backwards);
+			m_skipGoodFramesWait = true;
+			try
+			{
+				Play(_backwards);
+			}
+			finally
+			{
+				m_skipGoodFramesWait = false;
+			}
 		}
 #endif
+
+		// Whether this animation holds this frame for the wait for good frames (counted by the master).
+		private bool HoldsForGoodFrames()
+		{
+			var master = m_goodFramesMaster;
+			if (master == null)
+				return false;
+
+			if (master == this && m_waitingForGoodFrames)
+			{
+				var frame = s_frameCount();
+				// the frame Play was called in is no measure: its time is the frame's before, the load comes after it
+				if (frame != m_goodFramesWaitFrame)
+					m_goodFrames = s_unscaledDeltaTime() <= m_goodFrameMaxTime ? m_goodFrames + 1 : 0;
+
+				if (m_goodFrames >= m_waitForGoodFrames || s_realtime() - m_goodFramesWaitSince >= m_goodFramesMaxWait)
+				{
+					Log($"Waited for good frames ({m_goodFrames}), starting");
+					m_waitingForGoodFrames = false;
+					m_goodFramesReleaseFrame = frame;
+				}
+				return true;
+			}
+
+			return master.m_waitingForGoodFrames || master.m_goodFramesReleaseFrame == s_frameCount();
+		}
 		public void Pause()
 		{
 			Log("Pause()");
@@ -448,6 +543,9 @@ if (m_timingWorkaroundActive)
 		{
 			// first check running status.
 			if (!IsPlaying || m_pause)
+				return;
+
+			if (HoldsForGoodFrames())
 				return;
 
 			Log($"Update({_timeDelta})");
@@ -580,6 +678,7 @@ if (m_timingWorkaroundActive)
 
 			IsPlaying = false;
 			m_pause = false;
+			m_waitingForGoodFrames = false;
 			OnStopAnimate();
 
 			if (_invokeOnStopDelegates)
@@ -593,8 +692,10 @@ if (m_timingWorkaroundActive)
 			m_onFinishOnce.RemoveAllListeners();
 		}
 
-		private void PlayRecursive(float _completeTime, float _completeBackwardsTime, float _completeForwardsDelay, bool _master, bool _backwards, int _loops)
+		private void PlayRecursive(float _completeTime, float _completeBackwardsTime, float _completeForwardsDelay, bool _master, bool _backwards, int _loops,
+			UiSimpleAnimationBase _goodFramesMaster)
 		{
+			m_goodFramesMaster = _goodFramesMaster;
 			InitAnimateIfNecessary();
 			OnAnimate(_backwards ? 1 : 0);
 
@@ -634,7 +735,7 @@ if (m_timingWorkaroundActive)
 			{
 				if (m_setSpeedForSlaves)
 					slave.m_animationSpeed = m_animationSpeed;
-				slave.PlayRecursive(_completeTime, _completeBackwardsTime, m_forwardsDelay, false, _backwards, _loops);
+				slave.PlayRecursive(_completeTime, _completeBackwardsTime, m_forwardsDelay, false, _backwards, _loops, _goodFramesMaster);
 			});
 		}
 

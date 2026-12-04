@@ -12,6 +12,9 @@ namespace GuiToolkit.Editor
 		protected SerializedProperty m_durationProp;
 		protected SerializedProperty m_delayProp;
 		protected SerializedProperty m_animationSpeedProp;
+		protected SerializedProperty m_waitForGoodFramesProp;
+		protected SerializedProperty m_goodFrameMaxTimeProp;
+		protected SerializedProperty m_goodFramesMaxWaitProp;
 		protected SerializedProperty m_setSpeedForSlavesProp;
 		protected SerializedProperty m_backwardsPlayableProp;
 		protected SerializedProperty m_backwardsAnimationProp;
@@ -45,6 +48,9 @@ protected SerializedProperty m_timingWorkaroundBackwardsBiasProp;
 			m_durationProp = serializedObject.FindProperty("m_duration");
 			m_delayProp = serializedObject.FindProperty("m_delay");
 			m_animationSpeedProp = serializedObject.FindProperty("m_animationSpeed");
+			m_waitForGoodFramesProp = serializedObject.FindProperty("m_waitForGoodFrames");
+			m_goodFrameMaxTimeProp = serializedObject.FindProperty("m_goodFrameMaxTime");
+			m_goodFramesMaxWaitProp = serializedObject.FindProperty("m_goodFramesMaxWait");
 			m_setSpeedForSlavesProp = serializedObject.FindProperty("m_setSpeedForSlaves");
 			m_backwardsPlayableProp = serializedObject.FindProperty("m_backwardsPlayable");
 			m_backwardsAnimationProp = serializedObject.FindProperty("m_backwardsAnimation");
@@ -92,6 +98,14 @@ m_timingWorkaroundBackwardsBiasProp = serializedObject.FindProperty("m_timingWor
 
 			EditorGUILayout.PropertyField(m_delayProp);
 			EditorGUILayout.PropertyField(m_animationSpeedProp);
+			EditorGUILayout.PropertyField(m_waitForGoodFramesProp);
+			if (m_waitForGoodFramesProp.intValue > 0)
+			{
+				EditorGUI.indentLevel++;
+				EditorGUILayout.PropertyField(m_goodFrameMaxTimeProp);
+				EditorGUILayout.PropertyField(m_goodFramesMaxWaitProp);
+				EditorGUI.indentLevel--;
+			}
 
 			EditorGUILayout.Space();
 			
